@@ -166,7 +166,7 @@ hill_spec = ModelSpec(
     n_states = 1,
     observable = u -> u[1],
     base_growth_family = "logistic",
-    default_solver = Rodas5(),
+    default_solver = Tsit5(),
     p0_factory = (r0, K0, dose) -> [r0, K0, 0.3, max(dose, 1e-3), 1.0],
 )
 
@@ -183,17 +183,22 @@ fit = fit_model(
     get_model("hill_death_instantaneous"),
     x,
     y,
-    0.8;
-    anchor_params = Dict(1 => 0.22, 2 => 48.0),
-    optimizer_method = :de_rand_1_bin,
+    0.8;                                         # dose: a number, an Exposure, or t -> dose
+    anchor_params = Dict(:r => 0.22, :K => 48.0), # by name, or by position: Dict(1 => 0.22, 2 => 48.0)
 )
 
 @show fit.params fit.bic fit.ssr fit.retcode
 
-# Time-varying exposure also works
-exposure_fn = t -> (t < 2.0 ? 0.0 : 1.0)
-fit_tv = fit_model(get_model("hill_death_instantaneous"), x, y, exposure_fn)
+# The same dose as an Exposure object, and a time-varying exposure
+fit_c = fit_model(get_model("hill_death_instantaneous"), x, y, ConstantExposure(0.8))
+fit_tv = fit_model(get_model("hill_death_instantaneous"), x, y, t -> (t < 2.0 ? 0.0 : 1.0))
 ```
+
+`fit_model` fits one curve at one exposure. A single dose cannot separate `ec50` from the
+Hill coefficient, so to estimate a dose response fit all doses together with `fit` and one
+`FitCondition` per well. The [Dose-response fitting tutorial](https://kadinelbak.github.io/GrowthParameterEstimation.jl/dev/tutorial/dose_response/)
+walks through monocultures, cocultures, and the data format, and
+`examples/dose_response/` has a runnable script with example data.
 
 ### Batch-fit per condition/group
 

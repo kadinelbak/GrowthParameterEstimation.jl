@@ -21,6 +21,7 @@ makedocs(;
             "Getting Started" => "tutorial/getting_started.md",
             "Basic Examples" => "tutorial/basic_examples.md",
             "Advanced Usage" => "tutorial/advanced_usage.md",
+            "Dose-response fitting" => "tutorial/dose_response.md",
         ],
         "Identifiability" => "identifiability.md",
         "Control handoff" => "control.md",

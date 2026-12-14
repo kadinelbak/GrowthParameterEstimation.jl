@@ -1029,6 +1029,26 @@ function load_config(path::AbstractString)
     )
 end
 
+"""
+    build_conditions(df::DataFrame; condition_cols = [:dose, :cell_line, :density, :replicate])
+
+Group a long-format data table (one row per well per time point) into one
+[`FitCondition`](@ref) per group of `condition_cols`, ready for [`fit`](@ref) or
+[`rank_models`](@ref).
+
+Each condition gets:
+- `exposure = ConstantExposure(dose)`, where `dose` is the group's value of the `dose`
+  column (whether or not `:dose` is one of `condition_cols`). A group that mixes several
+  doses gets dose 0.0 and a warning: add `:dose` to `condition_cols`.
+- `u0 = [first count]` for single-population data, or
+  `[initial_sensitive, initial_resistant]` for rows with `culture_type == "coculture"`
+  when those two columns are present, so two-population models start from the seeded
+  mix.
+
+The table goes through [`normalize_schema`](@ref) first, so `time`, `count`, `error`,
+and `dose` are required in practice (see the "Dose-response fitting" tutorial for the
+full column list).
+"""
 function build_conditions(
     df::DataFrame;
     condition_cols::Vector{Symbol} = [:dose, :cell_line, :density, :replicate],
@@ -1038,6 +1058,7 @@ function build_conditions(
     DataLayer.validate_timeseries(normalized)
     resolved_cols = _resolve_condition_cols(normalized, condition_cols)
     grouped = groupby(normalized, resolved_cols)
+    columns = Set(Symbol.(names(normalized)))
 
     conditions = FitCondition[]
     for g in grouped
@@ -1045,13 +1066,25 @@ function build_conditions(
         metadata = Dict{Symbol,Any}(c => g_sorted[1, c] for c in resolved_cols)
         cname = join(["$(c)=$(metadata[c])" for c in resolved_cols], " | ")
 
-        dose_value = haskey(metadata, :dose) ? Float64(metadata[:dose]) : 0.0
+        dose_value = if haskey(metadata, :dose)
+            Float64(metadata[:dose])
+        else
+            # Take the dose from the data even when it is not a grouping column, so a
+            # treated group is never silently simulated drug-free.
+            doses = unique(Float64.(g_sorted.dose))
+            if length(doses) == 1
+                doses[1]
+            else
+                @warn "Condition '$(cname)' mixes doses $(doses); it is simulated at dose 0.0. Add :dose to condition_cols to give each dose its own condition."
+                0.0
+            end
+        end
         exposure = Exposure.ConstantExposure(dose_value)
 
-        u0 = if (:culture_type in names(g_sorted)) &&
+        u0 = if (:culture_type in columns) &&
                 lowercase(string(g_sorted[1, :culture_type])) == "coculture" &&
-                (:initial_sensitive in names(g_sorted)) &&
-                (:initial_resistant in names(g_sorted))
+                (:initial_sensitive in columns) &&
+                (:initial_resistant in columns)
             [
                 max(1e-12, Float64(g_sorted[1, :initial_sensitive])),
                 max(1e-12, Float64(g_sorted[1, :initial_resistant])),

@@ -613,6 +613,73 @@ using Random
         @test :param_name in Symbol.(names(sens_df))
     end
 
+    @testset "Treated fitting inputs and multi-dose fits" begin
+        hill = get_model("theta_logistic_hill_inhibition")   # r, K, theta, ic50, hill
+        truth = [0.5, 100.0, 1.0, 2.0, 2.0]
+        x = collect(0.0:1.0:8.0)
+        sim = simulate(hill, x, truth; u0 = [5.0], exposure = ConstantExposure(2.0))
+        y = sim.observed
+
+        # The dose may be a number, an Exposure object, or a function of time.
+        f_num = fit_model(hill, x, y, 2.0; maxiters = 200)
+        f_exp = fit_model(hill, x, y, ConstantExposure(2.0); maxiters = 200)
+        f_fun = fit_model(hill, x, y, t -> 2.0; maxiters = 200)
+        @test f_num.params == f_exp.params == f_fun.params
+        @test isfinite(fit_model(hill, x, y, PulseExposure(2.0, 1.0, 5.0); maxiters = 50).bic)
+        @test_throws ArgumentError fit_model(hill, x, y, "2.0"; maxiters = 10)
+
+        # Times and values may be any real vectors; missing values give a clear error.
+        @test fit_model(hill, collect(0:8), y, 2.0; maxiters = 200).params == f_num.params
+        @test fit_model(hill, 0.0:1.0:8.0, y, 2.0; maxiters = 200).params == f_num.params
+        y_missing = Vector{Union{Missing,Float64}}(y)
+        @test fit_model(hill, x, y_missing, 2.0; maxiters = 200).params == f_num.params
+        y_missing[3] = missing
+        @test_throws ArgumentError fit_model(hill, x, y_missing, 2.0; maxiters = 10)
+
+        # Anchors by position or by name, with any real values.
+        by_name = fit_model(hill, x, y, 2.0; anchor_params = Dict(:r => 0.5, :K => 100), maxiters = 200)
+        by_pos = fit_model(hill, x, y, 2.0; anchor_params = Dict(1 => 0.5, 2 => 100.0), maxiters = 200)
+        @test by_name.params == by_pos.params
+        @test by_name.params[1:2] == [0.5, 100.0]
+        @test_throws ArgumentError fit_model(hill, x, y, 2.0; anchor_params = Dict(:not_a_param => 1.0))
+
+        # predict_model is exported and takes the same dose forms.
+        _, p_num = predict_model(hill, x, truth, 2.0, 5.0; n_curve = 20)
+        _, p_exp = predict_model(hill, x, truth, ConstantExposure(2.0), 5.0; n_curve = 20)
+        @test p_num == p_exp
+        @test p_num[end] ≈ y[end] rtol = 1e-3
+
+        # build_conditions: dose comes from the data, coculture wells start from the seeded mix.
+        df = DataFrame(time = repeat(x, 2), count = vcat(y, y), error = fill(1.0, 18),
+                       dose = fill(2.0, 18), replicate = vcat(fill(1, 9), fill(2, 9)),
+                       culture_type = fill("coculture", 18),
+                       initial_sensitive = fill(3.0, 18), initial_resistant = fill(2.0, 18))
+        conds = build_conditions(df; condition_cols = [:replicate])
+        @test length(conds) == 2
+        @test conds[1].exposure(0.0) == 2.0
+        @test conds[1].u0 == [3.0, 2.0]
+        df.dose = vcat(fill(0.0, 9), fill(2.0, 9))
+        mixed = @test_logs (:warn, r"mixes doses") match_mode = :any build_conditions(df; condition_cols = [:culture_type])
+        @test mixed[1].exposure(0.0) == 0.0
+
+        # A missing error column means equal weights, not near-infinite ones.
+        no_err = @test_logs (:warn, r"No error column") match_mode = :any normalize_schema(DataFrame(time = x, count = y, dose = fill(0.0, 9)))
+        @test all(no_err.error .== 1.0)
+
+        # One shared Hill curve fitted across doses recovers ic50 and hill.
+        rows = DataFrame(time = Float64[], count = Float64[], error = Float64[], dose = Float64[])
+        for d in (0.0, 1.0, 2.0, 4.0, 8.0)
+            s = simulate(hill, x, truth; u0 = [5.0], exposure = ConstantExposure(d))
+            append!(rows, DataFrame(time = x, count = s.observed, error = fill(0.5, 9), dose = fill(d, 9)))
+        end
+        dr = GrowthParameterEstimation.fit(hill, build_conditions(rows; condition_cols = [:dose]);
+                 shared_params = [:ic50, :hill],
+                 fixed_params = Dict(:r => 0.5, :K => 100.0, :theta => 1.0),
+                 n_starts = 4, maxiters = 400, optimizer = :transformed)
+        @test dr.best.params[1] ≈ 2.0 rtol = 0.05
+        @test dr.best.params[2] ≈ 2.0 rtol = 0.1
+    end
+
     @testset "Analysis APIs" begin
         Random.seed!(7)
         x = collect(0.0:1.0:8.0)
