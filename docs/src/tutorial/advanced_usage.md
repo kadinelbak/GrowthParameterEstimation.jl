@@ -140,7 +140,7 @@ result = fit_model(
     Registry.get_model("my_custom_model"),
     time_data,
     observation_data,
-    dose=2.5
+    2.5,   # dose (positional): a number, an Exposure object, or a function of time
 )
 ```
 

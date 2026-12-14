@@ -38,7 +38,8 @@ Converts column names to standard names and ensures proper data types.
 Expected columns:
 - `time`: Measurement time points (Float64)
 - `count`: Observed measurements/counts (Float64)
-- `error`: Measurement uncertainties/errors (Float64)
+- `error`: Measurement uncertainties/errors (Float64); used as fit weights `1/error^2`.
+  If the column is absent it is filled with 1.0 (equal weights) and a warning is shown.
 - `dose`: Drug/exposure concentration (Float64)
 - `cell_line`: Cell line identifier (String)
 - `density`: Initial cell density (Float64)
@@ -105,7 +106,12 @@ function normalize_schema(df::DataFrame)
     required_cols = REQUIRED_COLUMNS
     for col in required_cols
         if !(col in Symbol.(names(normalized)))
-            if col == :time || col == :count || col == :error || col == :dose || col == :treatment_amount || col == :density
+            if col == :error
+                # Without measurement errors every point gets the same weight. A default of
+                # 0 would be clamped to 1e-12 below and give weights of about 1e24.
+                @warn "No error column found; using error = 1.0 for every point (equal weights). Add an `error` column with each point's measurement SD to weight the fit."
+                normalized[!, col] = fill(1.0, nrow(normalized))
+            elseif col == :time || col == :count || col == :dose || col == :treatment_amount || col == :density
                 normalized[!, col] = fill(0.0, nrow(normalized))
             elseif col == :cell_line
                 normalized[!, col] = fill("unknown", nrow(normalized))

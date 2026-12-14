@@ -4,13 +4,45 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- "Dose-response fitting" tutorial (`docs/src/tutorial/dose_response.md`) and a runnable
+  example with data in `examples/dose_response/`: fit growth at dose 0, then one shared
+  Hill curve across all doses with `fit`, then coculture interaction terms with every
+  monoculture value locked, comparing Hill inhibition, Hill kill, and the two combined by
+  BIC. The function tour gains a section on dose forms and a multi-dose joint fit, and
+  explains the long data format.
+- `predict_model` is exported from the top-level module.
+
 ### Changed
+
+- `fit_model` and `predict_model` accept the dose as an Exposure object
+  (`ConstantExposure(10.0)`, `PulseExposure(...)`, and so on) as well as a number or a
+  function of time. Passing a `ConstantExposure` used to fail with
+  `MethodError: no method matching Float64(::ConstantExposure)`.
+- `fit_model` accepts any real vectors for times and values (integers, ranges, DataFrame
+  columns), with a clear error for missing or non-finite values, and `anchor_params` by
+  parameter name (`Dict(:r => 0.6)`) as well as by position, with any real values. Its
+  docstring now says what it does: one curve at one exposure, by random search, with
+  `optimizer_method` and `max_time` unused; it points to `fit` for dose-response work.
 
 - Showcase: every dataset page opens with a verdict box comparing the result with the source paper (matches, partly matches, does not match, or not directly comparable), plus a "Does it match the papers?" summary page and a "What it covers" page listing which package features the showcase uses and which it does not yet.
 - Showcase: a "Package diagnostics" section on every dataset page runs the package's own `fisher_information`, `profile_likelihood`, `bootstrap_joint_fit`, `synthetic_recovery_benchmark` and `k_fold_cross_validation` on up to 12 curves with the rule pick, and compares their intervals with the showcase profile (`showcase/analyses/package_checks.jl`). The diagnostics run on every model in each panel, with the error scale estimated from each fit's residuals, and cross-validation uses the showcase objective. They found that `profile_likelihood`'s default grid gives zero-width intervals labelled `bounded` on these curves, and that `k_fold_cross_validation` silently drops held-out points before its first training time.
 
 ### Fixed
 
+- `build_conditions` now starts coculture wells from `initial_sensitive` and
+  `initial_resistant`. The check compared a `Symbol` with the `String` column names, so it
+  never matched and two-population models started from a one-element state.
+- `build_conditions` takes each group's exposure from its `dose` values even when `:dose`
+  is not a grouping column, so a treated group is no longer simulated drug-free. A group
+  that mixes doses warns and uses dose 0.0.
+- `normalize_schema` fills a missing `error` column with 1.0 (equal weights) and warns.
+  It used to fill 0.0, which was clamped to 1e-12 and gave weights of about 1e24.
+- README and tutorial examples: `fit_model`'s dose is positional (the examples passed
+  `dose = ...` as a keyword, which errors), the docstring examples pass vectors rather
+  than ranges, and the custom-model example uses `Tsit5()` because `Rodas5` is not
+  available from `using OrdinaryDiffEq` on OrdinaryDiffEq 8.
 - `fisher_information` now builds the covariance from the SVD of the Jacobian with the same cutoff as the numerical rank. It used to apply `rank_tolerance` to JᵀJ, which squared the singular-value ratio and gave near-zero standard errors (collapsed Wald intervals) for parameters on a much larger scale than the others, such as a carrying capacity next to a growth rate.
 
 ## v0.6.1 - 2026-11-13

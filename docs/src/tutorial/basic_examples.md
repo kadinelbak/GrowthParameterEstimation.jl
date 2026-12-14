@@ -24,23 +24,22 @@ exp_delay_model = Models.build_exponential_with_delay()
 
 ## Fitting with Drug Exposure
 
-You can fit models that include drug exposure effects:
+Treated models read the drug concentration through an exposure. With `fit_model` the dose
+is the fourth positional argument: a number, an Exposure object, or a function of time.
 
 ```julia
-# Time points and synthetic data
-t = 0.0:0.5:15.0
-y = [50.0 / (1.0 + 49.0 * exp(-0.4 * ti)) for ti in t] + 0.3*randn(length(t))
+t = collect(0.0:0.5:15.0)
+y = [50.0 / (1.0 + 49.0 * exp(-0.25 * ti)) for ti in t] .+ 0.3 .* randn(length(t))
 
-# Fit with constant exposure
-result = fit_model(
-    Registry.get_model("logistic_growth"),
-    t, y,
-    dose=5.0  # 5 units of drug exposure
-)
+hill = get_model("theta_logistic_hill_inhibition")   # r, K, theta, ic50, hill
 
-println("Growth rate with drug exposure: $(result.params[1])")
-println("Carrying capacity with drug exposure: $(result.params[2])")
+result = fit_model(hill, t, y, 5.0)                    # constant dose of 5.0
+result = fit_model(hill, t, y, ConstantExposure(5.0))  # the same, as an Exposure object
+result = fit_model(hill, t, y, PulseExposure(5.0, 2.0, 6.0))  # drug on from t = 2 to 6
 ```
+
+One curve at one dose cannot separate `ic50` from the Hill coefficient. To estimate the
+dose response, fit every dose at once; see [Dose-response fitting](dose_response.md).
 
 ## Parameter Sweeps
 

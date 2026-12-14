@@ -30,6 +30,7 @@ change.
 - Updated registry to use composable_model_spec with builder functions instead of _ode_adapter
 - Removed _ode_adapter function as it's no longer needed
 - Enhanced function tour notebook with staged pipeline example demonstrating parameter inheritance
+- Treated fitting (Dec 2026): `fit_model`/`predict_model` accept Exposure objects and any real vectors; `build_conditions` coculture start state and dose fixes; dose-response tutorial, example data, and function tour section
 
 ## In Progress
 

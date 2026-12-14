@@ -16,6 +16,7 @@ using Random
 
 using ..Models
 using ..Registry
+using ..Exposure: AbstractExposure, ConstantExposure
 
 export setUpProblem, calculate_bic, pQuickStat, run_single_fit,
     compare_models, compare_datasets, compare_models_dict, fit_three_datasets,
@@ -319,12 +320,50 @@ function _default_u0(y0::Float64, n_states::Int)
     return u0
 end
 
-function _exposure_fn(dose)
-    if dose isa Function
-        return dose
+# `dose` may be a number, an `AbstractExposure` (such as `ConstantExposure(10.0)`), or
+# any function of time. All three become a callable `t -> concentration`.
+_exposure_fn(dose::AbstractExposure) = dose
+_exposure_fn(dose::Function) = dose
+_exposure_fn(dose::Real) = (d = Float64(dose); _ -> d)
+_exposure_fn(dose) = throw(ArgumentError(
+    "dose must be a number, an Exposure object such as ConstantExposure(10.0), or a " *
+    "function of time; got a value of type $(typeof(dose))"))
+
+# Dose value handed to a spec's `p0_factory` as a hint (concentration at t = 0).
+_dose_hint(dose::Real) = Float64(dose)
+_dose_hint(dose::ConstantExposure) = dose.value
+_dose_hint(dose::AbstractExposure) = Float64(dose(0.0))
+_dose_hint(dose) = 0.0
+
+# Turn a user-supplied numeric vector (Int, range, DataFrame column) into Vector{Float64},
+# with a clear message for missing or non-finite values.
+function _as_float_vector(v::AbstractVector, label::AbstractString)
+    any(ismissing, v) && throw(ArgumentError(
+        "$(label) contains missing values; drop those rows before fitting"))
+    out = Float64.(collect(v))
+    all(isfinite, out) || throw(ArgumentError("$(label) contains NaN or Inf values"))
+    return out
+end
+
+# Anchored parameters may be given by position (`Dict(1 => 0.6)`) or by name
+# (`Dict(:r => 0.6)`), with any real values.
+function _normalize_anchor_params(anchor_params::AbstractDict, param_names::Vector{Symbol})
+    out = Dict{Int,Float64}()
+    for (key, value) in anchor_params
+        idx = if key isa Integer
+            Int(key)
+        elseif key isa Union{Symbol,AbstractString}
+            found = findfirst(==(Symbol(key)), param_names)
+            isnothing(found) && throw(ArgumentError(
+                "anchor parameter $(repr(key)) is not a parameter of this model; " *
+                "parameters are $(param_names)"))
+            found
+        else
+            throw(ArgumentError("anchor_params keys must be parameter positions or names"))
+        end
+        out[idx] = Float64(value)
     end
-    d = Float64(dose)
-    return _ -> d
+    return out
 end
 
 function _build_full_params(
@@ -349,7 +388,7 @@ function _simulate_observed(
     p_full::Vector{Float64},
     solver,
     u0::Vector{Float64},
-    exposure_fn::Function;
+    exposure_fn;
     reltol::Float64,
     abstol::Float64,
 )
@@ -367,8 +406,8 @@ end
 """
     fit_model(
         model_spec::Registry.ModelSpec,
-        x::Vector{Float64},
-        y::Vector{Float64},
+        x::AbstractVector{<:Real},
+        y::AbstractVector{<:Real},
         dose = 0.0;
         solver = model_spec.default_solver,
         optimizer_method::Symbol = :de_rand_1_bin,
@@ -376,58 +415,70 @@ end
         maxiters::Int = 50_000,
         reltol::Float64 = 1e-6,
         abstol::Float64 = 1e-6,
-        p0::Union{Vector{Float64},Nothing} = nothing,
-        anchor_params::Dict{Int,Float64} = Dict{Int,Float64}(),
+        p0::Union{AbstractVector{<:Real},Nothing} = nothing,
+        anchor_params::AbstractDict = Dict{Int,Float64}(),
         verbose::Bool = false,
     )
 
-Unified fitting API for registered custom models. Supports fixed/anchored parameters,
-custom observables, and constant or time-varying exposures.
+Fit a registered model to ONE time series (one well or one averaged curve) at one
+exposure. Supports anchored (fixed) parameters, custom observables, and constant or
+time-varying exposures.
+
+The search evaluates `p0` (or the spec's default guess) and then up to
+`min(maxiters, 5000)` random parameter draws inside the bounds (log-uniform for bounds
+spanning more than two decades), and keeps the best. `optimizer_method` and `max_time`
+are accepted for backward compatibility but not used.
+
+To estimate dose-response parameters (`ic50`, Hill coefficient, maximum effect), fit all
+doses at once with [`fit`](@ref) and one [`FitCondition`](@ref) per well: a single dose
+only shows how much the drug slowed growth at that dose, which many combinations of
+`ic50` and Hill coefficient reproduce equally well. See the "Dose-response fitting"
+tutorial.
 
 # Arguments
 - `model_spec::Registry.ModelSpec`: The model specification to fit
-- `x::Vector{Float64}`: Independent variable values (typically time points)
-- `y::Vector{Float64}`: Observed dependent variable values
-- `dose`: Drug dose value or function (constant or time-varying exposure)
-- `solver`: DifferentialEquations.jl solver algorithm to use (default: model_spec.default_solver)
-- `optimizer_method::Symbol`: Optimization algorithm to use (:de_rand_1_bin, :nelder_mead, :bfgs)
-- `max_time::Float64 = 45.0`: Maximum time allowed for optimization (seconds)
-- `maxiters::Int = 50_000`: Maximum iterations for optimizer
-- `reltol::Float64 = 1e-6`: Relative tolerance for ODE solver
-- `abstol::Float64 = 1e-6`: Absolute tolerance for ODE solver
-- `p0::Union{Vector{Float64},Nothing} = nothing`: Initial parameter guess (if nothing, uses model-spec defaults)
-- `anchor_params::Dict{Int,Float64} = Dict{Int,Float64}()`: Parameters to anchor to specific values
-- `verbose::Bool = false`: Whether to print optimization progress
+- `x`: Time points (any real vector: `Vector{Float64}`, `Vector{Int}`, a range, or a
+  DataFrame column without missing values)
+- `y`: Observed values at those times
+- `dose`: The drug exposure, as any of
+  - a number: a constant concentration, e.g. `10.0`;
+  - an Exposure object: `ConstantExposure(10.0)`, `PulseExposure(...)`, and so on;
+  - a function of time: `t -> t < 2 ? 0.0 : 10.0`.
+- `solver`: DifferentialEquations.jl solver (default: `model_spec.default_solver`)
+- `maxiters::Int = 50_000`: Upper limit on random draws (capped at 5,000)
+- `reltol`, `abstol`: ODE solver tolerances
+- `p0`: Starting guess, either all parameters or only the free (non-anchored) ones
+- `anchor_params`: Parameters held fixed, by position or by name, e.g.
+  `Dict(1 => 0.6, 2 => 5.0e4)` or `Dict(:r => 0.6, :K => 5.0e4)`
+- `verbose::Bool = false`: Print the number of random draws
 
 # Returns
 - Named tuple with:
-  - `params::Vector{Float64}`: Optimized parameter values
-  - `bic::Float64`: Bayesian Information Criterion value
+  - `params::Vector{Float64}`: Best parameter values (anchored values included)
+  - `bic::Float64`: Bayesian Information Criterion (free parameters only are counted)
   - `ssr::Float64`: Sum of squared residuals
-  - `retcode`: Solver return code indicating success/failure
+  - `retcode`: ODE solver return code at the best parameters
 
 # Examples
 ```julia
-# Get a model specification from the registry
-spec = Registry.get_model("logistic_growth")
+spec = get_model("logistic_growth")
 
-# Generate synthetic data
-t = 0.0:0.5:10.0
-y = [100.0 / (1.0 + 99.0 * exp(-0.5 * ti)) for ti in t] + 0.5*randn(length(t))  # with noise
+t = collect(0.0:0.5:10.0)
+y = [100.0 / (1.0 + 99.0 * exp(-0.5 * ti)) for ti in t]
 
-# Fit the model
-result = fit_model(spec, t, y, dose=5.0)  # 5.0 units of drug exposure
+fit = fit_model(spec, t, y)                    # untreated: dose defaults to 0.0
+fit.params, fit.bic
 
-# Access results
-println("Optimized parameters: \$(result.params)")
-println("BIC: \$(result.bic)")
-println("SSR: \$(result.ssr)")
+hill = get_model("theta_logistic_hill_inhibition")
+fit_model(hill, t, y, 5.0)                     # constant 5.0 units of drug
+fit_model(hill, t, y, ConstantExposure(5.0))   # the same, as an Exposure object
+fit_model(hill, t, y, 5.0; anchor_params = Dict(:r => 0.5, :K => 100.0))
 ```
 """
 function fit_model(
     model_spec::Registry.ModelSpec,
-    x::Vector{Float64},
-    y::Vector{Float64},
+    x::AbstractVector{<:Real},
+    y::AbstractVector,
     dose = 0.0;
     solver = model_spec.default_solver,
     optimizer_method::Symbol = :de_rand_1_bin,
@@ -435,12 +486,15 @@ function fit_model(
     maxiters::Int = 50_000,
     reltol::Float64 = 1e-6,
     abstol::Float64 = 1e-6,
-    p0::Union{Vector{Float64},Nothing} = nothing,
-    anchor_params::Dict{Int,Float64} = Dict{Int,Float64}(),
+    p0::Union{AbstractVector{<:Real},Nothing} = nothing,
+    anchor_params::AbstractDict = Dict{Int,Float64}(),
     verbose::Bool = false,
 )
     length(x) == length(y) || throw(ArgumentError("x and y must have the same length"))
     isempty(x) && throw(ArgumentError("x and y cannot be empty"))
+    x = _as_float_vector(x, "x (time)")
+    y = _as_float_vector(y, "y (observed values)")
+    p0 = isnothing(p0) ? nothing : Float64.(collect(p0))
 
     sort_idx = sortperm(x)
     x_sorted = x[sort_idx]
@@ -450,7 +504,7 @@ function fit_model(
     length(model_spec.bounds) == n_total || throw(ArgumentError("Model bounds length must match number of parameters"))
 
     fixed_map = copy(model_spec.fixed_params)
-    merge!(fixed_map, anchor_params)
+    merge!(fixed_map, _normalize_anchor_params(anchor_params, model_spec.param_names))
     for idx in keys(fixed_map)
         1 <= idx <= n_total || throw(ArgumentError("anchor/fixed parameter index $(idx) out of bounds"))
     end
@@ -463,7 +517,7 @@ function fit_model(
     if model_spec.p0_factory !== nothing
         r0 = haskey(fixed_map, 1) ? fixed_map[1] : default_full_p0[1]
         K0 = haskey(fixed_map, 2) ? fixed_map[2] : (n_total >= 2 ? default_full_p0[2] : default_full_p0[1])
-        dose_hint = dose isa Function ? 0.0 : Float64(dose)
+        dose_hint = _dose_hint(dose)
         factory_guess = Float64.(collect(model_spec.p0_factory(r0, K0, dose_hint)))
         if length(factory_guess) == n_total
             default_full_p0 = factory_guess
@@ -544,10 +598,10 @@ end
 """
     predict_model(
         model_spec::Registry.ModelSpec,
-        x_obs::Vector{Float64},
-        params::Vector{Float64},
+        x_obs::AbstractVector{<:Real},
+        params::AbstractVector{<:Real},
         dose = 0.0,
-        y0::Float64 = 1.0;
+        y0::Real = 1.0;
         n_curve::Int = 200,
         solver = model_spec.default_solver,
         reltol::Float64 = 1e-6,
@@ -562,8 +616,8 @@ Returns `(x_dense, yhat_dense)`.  On solver failure, `yhat_dense` is all `NaN`.
 - `model_spec::Registry.ModelSpec`: The model specification to simulate
 - `x_obs::Vector{Float64}`: Observed time points (used to determine simulation range)
 - `params::Vector{Float64}`: Parameter values for the model
-- `dose`: Drug dose value or function (constant or time-varying exposure)
-- `y0::Float64 = 1.0`: Initial observable value
+- `dose`: A number, an Exposure object such as `ConstantExposure(5.0)`, or a function of time
+- `y0::Real = 1.0`: Initial observable value
 - `n_curve::Int = 200`: Number of points in the dense simulation grid
 - `solver`: DifferentialEquations.jl solver algorithm to use (default: model_spec.default_solver)
 - `reltol::Float64 = 1e-6`: Relative tolerance for ODE solver
@@ -579,14 +633,14 @@ Returns `(x_dense, yhat_dense)`.  On solver failure, `yhat_dense` is all `NaN`.
 spec = Registry.get_model("logistic_growth")
 
 # Generate synthetic data
-t = 0.0:0.5:10.0
-y = [100.0 / (1.0 + 99.0 * exp(-0.5 * ti)) for ti in t] + 0.5*randn(length(t))  # with noise
+t = collect(0.0:0.5:10.0)
+y = [100.0 / (1.0 + 99.0 * exp(-0.5 * ti)) for ti in t] .+ 0.5 .* randn(length(t))  # with noise
 
-# Fit the model
-result = fit_model(spec, t, y, dose=5.0)
+# Fit the model at a constant dose of 5.0 (dose is positional)
+result = fit_model(spec, t, y, 5.0)
 
-# Predict over a dense time grid
-t_dense, y_dense = predict_model(spec, t, result.params, dose=5.0, y0=y[1])
+# Predict over a dense time grid (dose and y0 are positional too)
+t_dense, y_dense = predict_model(spec, t, result.params, 5.0, y[1])
 
 # Plot results
 # plot(t, y, seriestype=:scatter, label="Data")
@@ -595,17 +649,18 @@ t_dense, y_dense = predict_model(spec, t, result.params, dose=5.0, y0=y[1])
 """
 function predict_model(
     model_spec::Registry.ModelSpec,
-    x_obs::Vector{Float64},
-    params::Vector{Float64},
+    x_obs::AbstractVector{<:Real},
+    params::AbstractVector{<:Real},
     dose = 0.0,
-    y0::Float64 = 1.0;
+    y0::Real = 1.0;
     n_curve::Int = 200,
     solver = model_spec.default_solver,
     reltol::Float64 = 1e-6,
     abstol::Float64 = 1e-6,
 )
-    x_dense = collect(range(x_obs[1], x_obs[end], length = n_curve))
-    u0 = _default_u0(max(y0, 1e-12), model_spec.n_states)
+    x_dense = collect(range(Float64(x_obs[1]), Float64(x_obs[end]), length = n_curve))
+    params = Float64.(collect(params))
+    u0 = _default_u0(max(Float64(y0), 1e-12), model_spec.n_states)
     exposure_fn = _exposure_fn(dose)
     try
         _, yhat = _simulate_observed(model_spec, x_dense, params, solver, u0, exposure_fn;

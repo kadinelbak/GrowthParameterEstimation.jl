@@ -5,6 +5,8 @@
 - Package appears to be actively maintained with recent commits
 - JSON parsing error in function_tour.ipynb notebook (being addressed in current feature development)
 
+- `fit_model` is a random search (p0 plus up to 5,000 draws); `optimizer_method` and `max_time` are accepted but unused. Its docstring says so and points to `fit` for multi-curve work.
+
 ## Technical Debt
 - Legacy ODE RHS functions (logistic_growth!, gompertz_growth!, exponential_growth!, etc.) have been removed from src/models.jl export list and will be removed completely in a future version to reduce maintenance overhead
 - Registry has been updated to use composable_model_spec with builder functions instead of _ode_adapter for built-in model registration
